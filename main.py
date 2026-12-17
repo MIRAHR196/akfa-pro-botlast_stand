@@ -50,7 +50,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-ort_session = ort.InferenceSession("exp-4.onnx", providers=["CPUExecutionProvider"])
+ort_session = ort.InferenceSession("exp-8-int8.onnx", providers=["CPUExecutionProvider"])
 ORT_INPUT_NAME = ort_session.get_inputs()[0].name
 _inp_shape = ort_session.get_inputs()[0].shape
 ORT_IMGSZ = int(_inp_shape[2]) if isinstance(_inp_shape[2], int) else 640
