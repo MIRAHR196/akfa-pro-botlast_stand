@@ -1,0 +1,13 @@
+fastapi
+uvicorn[standard]
+sqlalchemy
+psycopg2-binary
+pydantic
+python-multipart
+python-dotenv
+httpx
+aiogram
+pillow
+numpy
+onnxruntime
+psycopg[binary]

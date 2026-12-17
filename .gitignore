@@ -1,0 +1,8 @@
+.env
+__pycache__/
+*.pyc
+venv/
+.venv/
+exp-8.onnx
+exp-8.pt
+.env
