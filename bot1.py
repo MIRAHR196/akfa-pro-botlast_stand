@@ -24,15 +24,16 @@ from aiogram.types import (
 
 logging.basicConfig(level=logging.INFO)
 
-TOKEN = "9011171007:AAHwwJ3V_vpgVZbpzxVcV26wm18zMyGXq6M"
+TOKEN = os.getenv("BOT_TOKEN", "9011171007:AAHwwJ3V_vpgVZbpzxVcV26wm18zMyGXq6M")
 ADMIN_IDS = [8168508214, 861694284]  # Akangizning ID sini ham vergul bilan qo'shasiz
 CARD_NUMBER = "8600 0000 0000 0000 (Akfa Pro)"
 
-BASE_URL = "http://" + "127.0.0.1:" + os.getenv("PORT", "8000")
+BASE_URL = "http://127.0.0.1:" + os.getenv("PORT", "8000")
 dp = Dispatcher()
 
 ACTIVE_ORDERS: dict[int, dict] = {}
 LAST_MENU_TIME: dict[int, float] = {}
+NASIYA_PICKS: dict[int, str] = {}
 
 STAGES = {
     "queue": ("⏳ Navbatda", "⏳ Buyurtmangiz (#{id}) ishlab chiqarish navbatiga qo‘shildi!"),
@@ -75,6 +76,15 @@ class OrderState(StatesGroup):
     phone = State()
     location = State()
     payment_receipt = State()
+
+
+def _format_price_line(total_price: int, qty: int) -> str:
+    unit_price = total_price // max(qty, 1)
+    unit_fmt = f"{unit_price:,}".replace(",", " ")
+    total_fmt = f"{total_price:,}".replace(",", " ")
+    if qty > 1:
+        return f"{unit_fmt} so‘m × {qty} dona = <b>{total_fmt} so‘m</b>"
+    return f"<b>{total_fmt} so‘m</b>"
 
 
 # --- Usta uchun avtomatik texnik chizma (Auto-Sketch) ---
@@ -126,6 +136,11 @@ def generate_sketch(
     draw.text((x0 + bw // 2 - 35, y0 - 28), f"Eni: {w} m", fill="#0F172A", font=font_body)
     draw.text((x1 + 12, y0 + bh // 2 - 10), f"Bo'yi: {h} m", fill="#0F172A", font=font_body)
 
+    unit_price = price // max(qty, 1)
+    unit_fmt = f"{unit_price:,}".replace(",", " ")
+    price_fmt = f"{price:,}".replace(",", " ")
+    price_text = f"{unit_fmt} x {qty} = {price_fmt} so'm" if qty > 1 else f"{price_fmt} so'm"
+
     info_x = 450
     lines = [
         f"Buyurtma: #{order_id}",
@@ -135,7 +150,7 @@ def generate_sketch(
         f"Rang: {color}",
         f"Oyna: {glass}",
         f"Mexanizm: {MECH_NAMES.get(mech, mech)}",
-        f"Jami narx: {price:,} so'm".replace(",", " "),
+        f"Narx: {price_text}",
     ]
     y_curr = 110
     for line in lines:
@@ -151,10 +166,7 @@ def generate_sketch(
 def get_product_kb(allowed_codes: list[int] | None = None) -> InlineKeyboardMarkup:
     codes = allowed_codes if allowed_codes else [1, 2, 3, 4]
     buttons = [
-        InlineKeyboardButton(
-            text=f"{PROD_EMOJI[c]} {c}: {PROD_NAMES[c]}",
-            callback_data=f"prod:{c}",
-        )
+        InlineKeyboardButton(text=f"{PROD_EMOJI[c]} {c}: {PROD_NAMES[c]}", callback_data=f"prod:{c}")
         for c in codes
     ]
     rows = [buttons[i:i + 2] for i in range(0, len(buttons), 2)]
@@ -261,6 +273,9 @@ def get_new_order_kb() -> InlineKeyboardMarkup:
     ])
 
 
+LOCK_MESSAGE = "Avval rasm tashlang, keyin yangi buyurtma beramiz! 😂"
+
+
 # --- Asosiy komandalar ---
 @dp.message(F.text == "/id")
 async def cmd_id(message: types.Message):
@@ -270,15 +285,14 @@ async def cmd_id(message: types.Message):
 @dp.message(F.text == "/start")
 async def cmd_start(message: types.Message, state: FSMContext):
     uid = message.from_user.id
-    now = time.time()
     curr_state = await state.get_state()
 
-    if curr_state is not None or (now - LAST_MENU_TIME.get(uid, 0)) < 30:
-        await message.answer("Hoy, sekinroq! 😂 Nima, 1 ta so‘rovnoma kamlik qilyaptimi?")
+    if curr_state is not None or uid in LAST_MENU_TIME:
+        await message.answer(LOCK_MESSAGE)
         return
 
     await state.clear()
-    LAST_MENU_TIME[uid] = now
+    LAST_MENU_TIME[uid] = time.time()
     await state.set_state(OrderState.product_type)
     await message.answer(
         "✨ Yangi buyurtma! Mahsulot turini tanlang yoki joy rasmini yuboring:",
@@ -334,15 +348,14 @@ async def cmd_stats(message: types.Message):
 @dp.callback_query(F.data == "new_order")
 async def cb_new_order(call: types.CallbackQuery, state: FSMContext):
     uid = call.from_user.id
-    now = time.time()
     curr_state = await state.get_state()
 
-    if curr_state is not None or (now - LAST_MENU_TIME.get(uid, 0)) < 30:
-        await call.answer("Hoy, sekinroq! 😂 Nima, 1 ta so‘rovnoma kamlik qilyaptimi?", show_alert=True)
+    if curr_state is not None or uid in LAST_MENU_TIME:
+        await call.answer(LOCK_MESSAGE, show_alert=True)
         return
 
     await state.clear()
-    LAST_MENU_TIME[uid] = now
+    LAST_MENU_TIME[uid] = time.time()
     await state.set_state(OrderState.product_type)
     await call.message.answer(
         "✨ Yangi buyurtma! Mahsulot turini tanlang yoki rasm yuboring:",
@@ -442,7 +455,6 @@ async def handle_photo(message: types.Message, state: FSMContext):
                 await message.answer(caption, reply_markup=kb)
             return
 
-        # empty_detected yoki too_far (lochinko'z) holati
         await state.set_state(OrderState.product_type)
         if preview_file:
             await message.answer_photo(preview_file, caption=ai_message, reply_markup=get_product_kb())
@@ -622,10 +634,12 @@ async def process_location(message: types.Message, state: FSMContext):
 
     order_id = order["order_id"]
     total_price = int(order["total_price_uzs"])
+    qty = data["quantity"]
     prod_name = PROD_NAMES[data["product_type"]]
     color_name = COLOR_NAMES[data["color"]]
     glass_name = GLASS_NAMES[data["glass_type"]]
     mech_name = MECH_NAMES[data["mechanism"]]
+    price_line = _format_price_line(total_price, qty)
 
     ACTIVE_ORDERS[order_id] = {
         "user_id": message.from_user.id,
@@ -634,21 +648,20 @@ async def process_location(message: types.Message, state: FSMContext):
         "admin_msgs": [],
     }
 
+    # To'lov usuli tanlanmaguncha yangi buyurtma qulfini ochmaymiz
     await state.clear()
-    LAST_MENU_TIME.pop(message.from_user.id, None)
+    LAST_MENU_TIME[message.from_user.id] = time.time()
 
-    price_fmt = f"{total_price:,}".replace(",", " ")
     await message.answer("✅ Buyurtma qabul qilindi!", reply_markup=ReplyKeyboardRemove())
     await message.answer(
         f"🎉 Buyurtmangiz <b>#{order_id}</b> muvaffaqiyatli yaratildi!\n\n"
-        f"🏠 Mahsulot: {prod_name} ({data['quantity']} dona)\n"
+        f"🏠 Mahsulot: {prod_name} ({qty} dona)\n"
         f"📐 O‘lcham: {data['width']}m × {data['height']}m\n"
         f"🎨 Rang: {color_name} | 🪟 Oyna: {glass_name}\n"
         f"⚙️ Mexanizm: {mech_name}\n"
-        f"💰 Taxminiy jami narx: <b>{price_fmt} so‘m</b>\n\n"
+        f"💰 Taxminiy narx: {price_line}\n\n"
         f"Tez orada ustamiz ko‘rib chiqib, tasdiqlaydi! 🤝",
         parse_mode="HTML",
-        reply_markup=get_new_order_kb(),
     )
 
     sketch_file = generate_sketch(
@@ -656,7 +669,7 @@ async def process_location(message: types.Message, state: FSMContext):
         product=prod_name,
         w=data["width"],
         h=data["height"],
-        qty=data["quantity"],
+        qty=qty,
         color=color_name,
         glass=glass_name,
         mech=data["mechanism"],
@@ -666,9 +679,9 @@ async def process_location(message: types.Message, state: FSMContext):
     admin_caption = (
         f"🔔 <b>Yangi buyurtma #{order_id}!</b>\n"
         f"👤 Mijoz: {data['customer_name']} (+998{data['phone']})\n"
-        f"🏠 {prod_name} × {data['quantity']} ({data['width']}×{data['height']}m)\n"
+        f"🏠 {prod_name} × {qty} ({data['width']}×{data['height']}m)\n"
         f"🎨 {color_name} | 🪟 {glass_name} | ⚙️ {mech_name}\n"
-        f"💰 Jami: <b>{price_fmt} so‘m</b>\n\n"
+        f"💰 Narx: {price_line}\n\n"
         f"📌 Holat: ⏳ Yangi"
     )
 
@@ -718,10 +731,12 @@ async def cb_adm_reject(call: types.CallbackQuery):
     info = ACTIVE_ORDERS.get(order_id)
     await call.message.edit_reply_markup(reply_markup=None)
     if info:
+        LAST_MENU_TIME.pop(info["user_id"], None)
         await call.bot.send_message(
             info["user_id"],
             f"❌ Kechirasiz, <b>#{order_id}</b>-buyurtmangiz rad etildi. Qo‘shimcha ma’lumot uchun admin bilan bog‘laning.",
             parse_mode="HTML",
+            reply_markup=get_new_order_kb(),
         )
     await call.answer("Rad etildi.")
 
@@ -768,8 +783,12 @@ async def process_payment_receipt(message: types.Message, state: FSMContext):
     data = await state.get_data()
     order_id = data.get("receipt_order_id", "?")
     await state.clear()
+    LAST_MENU_TIME.pop(message.from_user.id, None)  # To'lovdan keyin yangi buyurtmaga ruxsat!
 
-    await message.answer("✅ Chek qabul qilindi! Ustamiz tekshirib, ishni boshlaydi. 🤝")
+    await message.answer(
+        "✅ Chek qabul qilindi! Ustamiz tekshirib, ishni boshlaydi. 🤝",
+        reply_markup=get_new_order_kb(),
+    )
     for adm_id in ADMIN_IDS:
         try:
             cap = f"🧾 <b>#{order_id}-buyurtma</b> uchun to‘lov cheki keldi!"
@@ -784,6 +803,13 @@ async def process_payment_receipt(message: types.Message, state: FSMContext):
 @dp.callback_query(F.data.startswith("pay_installment:"))
 async def cb_pay_installment(call: types.CallbackQuery):
     order_id = int(call.data.split(":")[1])
+    picked = NASIYA_PICKS.get(order_id)
+    if picked:
+        await call.answer(
+            f"1 ta tizim yetmayaptimi? 😂 Siz allaqachon {picked} ni tanlagansiz!",
+            show_alert=True,
+        )
+        return
     await call.message.edit_text(
         "📆 Qaysi hamkor orqali bo‘lib to‘laysiz?",
         reply_markup=get_installment_kb(order_id),
@@ -792,10 +818,27 @@ async def cb_pay_installment(call: types.CallbackQuery):
 
 
 @dp.callback_query(F.data.startswith("inst_partner:"))
-async def cb_inst_partner(call: types.CallbackQuery):
+async def cb_inst_partner(call: types.CallbackQuery, state: FSMContext):
     _, order_id_str, partner = call.data.split(":", 2)
     order_id = int(order_id_str)
-    await call.message.answer(f"📆 {partner} orqali bo‘lib to‘lash tanlandi (#{order_id})! Tez orada bog‘lanamiz. 😊")
+
+    picked = NASIYA_PICKS.get(order_id)
+    if picked:
+        await call.answer(
+            f"1 ta tizim yetmayaptimi? 😂 Siz allaqachon {picked} ni tanlagansiz!",
+            show_alert=True,
+        )
+        return
+
+    NASIYA_PICKS[order_id] = partner
+    await state.clear()
+    LAST_MENU_TIME.pop(call.from_user.id, None)  # To'lovdan keyin yangi buyurtmaga ruxsat!
+
+    await call.message.edit_text(
+        f"📆 <b>{partner}</b> orqali bo‘lib to‘lash tanlandi (<b>#{order_id}</b>)! Tez orada bog‘lanamiz. 😊",
+        parse_mode="HTML",
+        reply_markup=get_new_order_kb(),
+    )
     for adm_id in ADMIN_IDS:
         try:
             await call.bot.send_message(
@@ -805,12 +848,19 @@ async def cb_inst_partner(call: types.CallbackQuery):
             )
         except Exception:
             pass
-    await call.answer()
+    await call.answer(f"{partner} tanlandi!")
 
 
 @dp.callback_query(F.data.startswith("pay_nomoney:"))
 async def cb_pay_nomoney(call: types.CallbackQuery):
     order_id = int(call.data.split(":")[1])
+    picked = NASIYA_PICKS.get(order_id)
+    if picked:
+        await call.answer(
+            f"1 ta tizim yetmayaptimi? 😂 Siz allaqachon {picked} ni tanlagansiz!",
+            show_alert=True,
+        )
+        return
     info = ACTIVE_ORDERS.get(order_id)
     min_prepay = int(info["total_price"] * 0.35) if info else 0
     min_fmt = f"{min_prepay:,}".replace(",", " ")
@@ -834,6 +884,8 @@ async def cb_pay_back(call: types.CallbackQuery):
 
 
 async def main():
+    if not TOKEN:
+        raise RuntimeError("BOT_TOKEN environment o'zgaruvchisi topilmadi!")
     bot = Bot(token=TOKEN)
     await dp.start_polling(bot)
 
